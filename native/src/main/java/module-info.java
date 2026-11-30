@@ -22,8 +22,10 @@ module io.ballerina.lib.cdc {
     requires debezium.api;
     requires com.google.gson;
     requires java.logging;
+    requires java.management;
 
     exports io.ballerina.lib.cdc;
     exports io.ballerina.lib.cdc.models;
+    exports io.ballerina.lib.cdc.observability;
     exports io.ballerina.lib.cdc.utils;
 }
