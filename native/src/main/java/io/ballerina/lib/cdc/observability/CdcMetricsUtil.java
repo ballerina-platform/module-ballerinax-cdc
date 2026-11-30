@@ -192,7 +192,7 @@ final class CdcMetricsUtil {
 
     // Enum-as-gauge: the current state reads 1, the others 0
     static void reportBackfillState(String module, String protocol, String serverAddress, String serverPort,
-                                    String table, String state) {
+                                    String consumerGroup, String table, String state) {
         if (!ObserveUtils.isMetricsEnabled()) {
             return;
         }
@@ -200,6 +200,8 @@ final class CdcMetricsUtil {
             for (String candidate : BACKFILL_STATES) {
                 CdcEventObserverContext observerContext = new CdcEventObserverContext(module, protocol,
                         serverAddress, serverPort);
+                // Listeners on the same server can snapshot the same table
+                observerContext.addTag(CdcObservabilityConstants.TAG_CONSUMER_GROUP, consumerGroup);
                 observerContext.addTag(CdcObservabilityConstants.TAG_DESTINATION_TEMPLATE, table);
                 observerContext.addTag(CdcObservabilityConstants.TAG_BACKFILL_STATE, candidate);
                 DefaultMetricRegistry.getInstance().gauge(new MetricId(

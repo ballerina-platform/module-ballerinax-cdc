@@ -286,6 +286,50 @@ public class CdcObservabilityTest {
     }
 
     @Test
+    public void testTableSnapshottedAfterOthersCompletedStillCompletes() {
+        CdcBackfillTracker tracker = new CdcBackfillTracker();
+        tracker.onEvent(snapshotRow("db.a", "first"));
+        tracker.onEvent(snapshotRow("db.a", "last_in_data_collection"));
+        Assert.assertTrue(tracker.onEvent(streamingRow("db.a")).isEmpty());
+        tracker.onEvent(snapshotRow("db.b", "first"));
+        Assert.assertEquals(tracker.onEvent(streamingRow("db.a")), Map.of("db.b", "completed"));
+        Assert.assertTrue(tracker.onEvent(streamingRow("db.a")).isEmpty());
+    }
+
+    @Test
+    public void testTablesBeyondTheBoundHaveNoState() {
+        CdcBackfillTracker tracker = new CdcBackfillTracker();
+        for (int i = 0; i < CdcBackfillTracker.MAX_TABLES; i++) {
+            tracker.onEvent(snapshotRow("db.t" + i, "true"));
+        }
+        Assert.assertFalse(tracker.isOverflowed());
+        Assert.assertTrue(tracker.onEvent(snapshotRow("db.extra", "true")).isEmpty());
+        Assert.assertNull(tracker.stateOf("db.extra"));
+        Assert.assertTrue(tracker.isOverflowed());
+    }
+
+    @Test
+    public void testSnapshotEndMarkers() {
+        Assert.assertTrue(CdcEventObserver.endsSnapshot(null));
+        Assert.assertTrue(CdcEventObserver.endsSnapshot("last"));
+        Assert.assertFalse(CdcEventObserver.endsSnapshot("true"));
+        Assert.assertFalse(CdcEventObserver.endsSnapshot("last_in_data_collection"));
+    }
+
+    @Test
+    public void testOnlyTheFirstStopResets() {
+        CdcEventObserver observer = new CdcEventObserver(true, mysqlProperties());
+        observer.batchStarted(3);
+        observer.closed();
+        Assert.assertEquals(observer.inflight(), 0);
+        // A late completion of the stopped engine
+        observer.batchStarted(2);
+        observer.failed(new IllegalStateException());
+        Assert.assertEquals(observer.inflight(), 2);
+        Assert.assertEquals(observer.linkState(), CdcEventObserver.LinkState.CLOSED);
+    }
+
+    @Test
     public void testLinkOpensFailsReconnectsAndCloses() {
         CdcEventObserver observer = new CdcEventObserver(false, mysqlProperties());
         Assert.assertEquals(observer.linkTransition(true), "opened");

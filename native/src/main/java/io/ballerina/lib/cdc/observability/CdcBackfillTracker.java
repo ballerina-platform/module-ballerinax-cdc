@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.cdc.observability;
 
+import java.io.PrintStream;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -27,10 +28,14 @@ import java.util.Map;
  */
 final class CdcBackfillTracker {
 
-    // Bounds the number of series
+    private static final PrintStream ERR_OUT = System.err;
+
+    // Bounds the number of series; the tables beyond it have no backfill state
     static final int MAX_TABLES = 1000;
 
     private final Map<String, String> states = new LinkedHashMap<>();
+    private int running;
+    private boolean overflowed;
 
     // Returns the tables whose state changed, with their new state
     synchronized Map<String, String> onEvent(CdcEventDetails details) {
@@ -55,11 +60,17 @@ final class CdcBackfillTracker {
             state = CdcObservabilityConstants.BACKFILL_RUNNING;
             states.put(table, state);
             changes.put(table, state);
+            running++;
+        } else if (state == null && !overflowed) {
+            overflowed = true;
+            ERR_OUT.println("warning: The backfill state is reported for the first " + MAX_TABLES
+                    + " snapshotted tables only.");
         }
         if (CdcObservabilityConstants.BACKFILL_RUNNING.equals(state)
                 && CdcEventDetails.SNAPSHOT_LAST_IN_DATA_COLLECTION.equals(snapshot)) {
             states.put(table, CdcObservabilityConstants.BACKFILL_COMPLETED);
             changes.put(table, CdcObservabilityConstants.BACKFILL_COMPLETED);
+            running--;
         }
         if (CdcEventDetails.SNAPSHOT_LAST.equals(snapshot)) {
             finishRunning(CdcObservabilityConstants.BACKFILL_COMPLETED, changes);
@@ -77,12 +88,21 @@ final class CdcBackfillTracker {
         return states.get(table);
     }
 
+    synchronized boolean isOverflowed() {
+        return overflowed;
+    }
+
+    // Streaming events call this for every row, so it returns at once when no table is running
     private void finishRunning(String finalState, Map<String, String> changes) {
+        if (running == 0) {
+            return;
+        }
         for (Map.Entry<String, String> entry : states.entrySet()) {
             if (CdcObservabilityConstants.BACKFILL_RUNNING.equals(entry.getValue())) {
                 entry.setValue(finalState);
                 changes.put(entry.getKey(), finalState);
             }
         }
+        running = 0;
     }
 }
