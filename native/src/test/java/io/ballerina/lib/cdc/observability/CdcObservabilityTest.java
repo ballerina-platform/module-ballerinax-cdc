@@ -48,11 +48,11 @@ public class CdcObservabilityTest {
     }
 
     private static CdcEventDetails snapshotRow(String table, String marker) {
-        return new CdcEventDetails(CdcObservabilityConstants.EVENT_TYPE_READ, table, marker, -1, 0);
+        return new CdcEventDetails(CdcObservabilityConstants.EVENT_TYPE_READ, "r", table, marker, null, -1, null, 0);
     }
 
     private static CdcEventDetails streamingRow(String table) {
-        return new CdcEventDetails(CdcObservabilityConstants.EVENT_TYPE_CREATE, table, null, -1, 0);
+        return new CdcEventDetails(CdcObservabilityConstants.EVENT_TYPE_CREATE, "c", table, null, null, -1, null, 0);
     }
 
     private static Properties mysqlProperties() {
@@ -122,16 +122,23 @@ public class CdcObservabilityTest {
         Assert.assertEquals(observer.getServerAddress(), "db.example.com");
         Assert.assertEquals(observer.getServerPort(), "3306");
         Assert.assertEquals(observer.getConsumerGroup(), "orders-engine");
+        CdcEventDetails details = CdcEventDetails.of(json(MYSQL_CREATE), MYSQL_CREATE);
+        String tags = CdcTracingUtil.spanTags(observer, details).toString();
+        Assert.assertFalse(tags.contains("root"));
+        Assert.assertFalse(tags.contains("s3cret"));
     }
 
     @Test
     public void testMySqlStreamingEvent() {
         CdcEventDetails details = CdcEventDetails.of(json(MYSQL_CREATE), MYSQL_CREATE);
         Assert.assertEquals(details.eventType(), "create");
+        Assert.assertEquals(details.operation(), "c");
         Assert.assertEquals(details.destination(), "inventory.customers");
         Assert.assertNull(details.snapshot());
         Assert.assertEquals(details.backfill(), "false");
+        Assert.assertEquals(details.position(), "mysql-bin.000003:154");
         Assert.assertEquals(details.createdMillis(), 1764000000000L);
+        Assert.assertEquals(details.transactionId(), "3E11FA47-71CA-11E1-9E33-C80AA9429562:23");
         Assert.assertEquals(details.size(), MYSQL_CREATE.length());
     }
 
@@ -142,6 +149,8 @@ public class CdcObservabilityTest {
         Assert.assertEquals(details.destination(), "shop.public.orders");
         Assert.assertEquals(details.snapshot(), "first");
         Assert.assertEquals(details.backfill(), "true");
+        Assert.assertEquals(details.position(), "24023128");
+        Assert.assertEquals(details.transactionId(), "768");
     }
 
     @Test
@@ -159,9 +168,17 @@ public class CdcObservabilityTest {
         String value = "{\"status\":\"BEGIN\",\"id\":\"571:53195829\",\"event_count\":null,\"ts_ms\":1764000000000}";
         CdcEventDetails details = CdcEventDetails.of(json(value), value);
         Assert.assertEquals(details.eventType(), "transaction");
+        Assert.assertEquals(details.transactionId(), "571:53195829");
         Assert.assertEquals(details.destination(), "none");
         Assert.assertEquals(details.backfill(), "false");
         Assert.assertEquals(details.createdMillis(), -1);
+    }
+
+    @Test
+    public void testTransactionBlockWins() {
+        String value = "{\"op\":\"u\",\"source\":{\"db\":\"d\",\"table\":\"t\",\"gtid\":\"g:1\"},"
+                + "\"transaction\":{\"id\":\"tx-9\",\"total_order\":1,\"data_collection_order\":1}}";
+        Assert.assertEquals(CdcEventDetails.of(json(value), value).transactionId(), "tx-9");
     }
 
     @Test
@@ -172,6 +189,18 @@ public class CdcObservabilityTest {
         CdcEventDetails details = CdcEventDetails.of(json(value), value);
         Assert.assertEquals(details.eventType(), "schema_change");
         Assert.assertEquals(details.destination(), "inventory.customers");
+    }
+
+    @Test
+    public void testPositionOfOtherDatabases() {
+        Assert.assertEquals(CdcEventDetails.position(json("{\"change_lsn\":\"00000027:00000758:0003\","
+                + "\"commit_lsn\":\"00000027:00000758:0005\"}")), "00000027:00000758:0003");
+        Assert.assertEquals(CdcEventDetails.position(json("{\"scn\":\"2122185\",\"commit_scn\":\"2122188\"}")),
+                "2122185");
+        Assert.assertEquals(CdcEventDetails.position(json("{\"file\":\"bin.1\",\"pos\":10,\"row\":2}")),
+                "bin.1:10:2");
+        Assert.assertNull(CdcEventDetails.position(json("{\"db\":\"d\"}")));
+        Assert.assertNull(CdcEventDetails.position(null));
     }
 
     @Test
@@ -330,6 +359,33 @@ public class CdcObservabilityTest {
         Assert.assertNull(sample.connected());
         Assert.assertEquals(sample.queued(), -1);
         Assert.assertNull(new CdcEngineMetricsReader(null).read().snapshotAborted());
+    }
+
+    @Test
+    public void testSpanTags() {
+        CdcEventObserver observer = new CdcEventObserver(false, mysqlProperties());
+        Map<String, String> tags = CdcTracingUtil.spanTags(observer,
+                CdcEventDetails.of(json(MYSQL_CREATE), MYSQL_CREATE));
+        Assert.assertEquals(tags.get("server.address"), "db.example.com");
+        Assert.assertEquals(tags.get("server.port"), "3306");
+        Assert.assertEquals(tags.get("consumer.group"), "orders-engine");
+        Assert.assertEquals(tags.get("destination.kind"), "table");
+        Assert.assertEquals(tags.get("destination.name"), "inventory.customers");
+        Assert.assertEquals(tags.get("event.type"), "create");
+        Assert.assertEquals(tags.get("event.backfill"), "false");
+        Assert.assertEquals(tags.get("event.position"), "mysql-bin.000003:154");
+        Assert.assertEquals(tags.get("event.created"), "1764000000000");
+        Assert.assertEquals(tags.get("transaction.id"), "3E11FA47-71CA-11E1-9E33-C80AA9429562:23");
+        Assert.assertEquals(tags.get("vendor.event_type"), "c");
+        Assert.assertEquals(tags.get("event.size"), String.valueOf(MYSQL_CREATE.length()));
+    }
+
+    @Test
+    public void testSpanTagsWithoutEvent() {
+        Map<String, String> tags = CdcTracingUtil.spanTags(new CdcEventObserver(false, new Properties()), null);
+        Assert.assertEquals(tags.get("server.address"), "none");
+        Assert.assertFalse(tags.containsKey("consumer.group"));
+        Assert.assertFalse(tags.containsKey("event.type"));
     }
 
     @Test

@@ -52,6 +52,7 @@ public final class CdcObservabilityConstants {
     static final String TAG_INSTANCE_URL = "host";
     static final String TAG_DESTINATION_TEMPLATE = "destination.template";
     static final String TAG_DESTINATION_KIND = "destination.kind";
+    static final String TAG_DESTINATION_NAME = "destination.name";
     static final String TAG_CONSUMER_GROUP = "consumer.group";
     static final String TAG_DESTINATION_PARTITION = "destination.partition";
     static final String TAG_EVENT_STAGE = "event.stage";
@@ -64,6 +65,13 @@ public final class CdcObservabilityConstants {
     static final String TAG_LINK_KIND = "link.kind";
     static final String TAG_LINK_TRANSITION = "link.transition";
     static final String TAG_BACKFILL_STATE = "backfill.state";
+
+    // Span-only tags: their values are unbounded
+    static final String TAG_EVENT_SIZE = "event.size";
+    static final String TAG_EVENT_POSITION = "event.position";
+    static final String TAG_EVENT_CREATED = "event.created";
+    static final String TAG_TRANSACTION_ID = "transaction.id";
+    static final String TAG_VENDOR_EVENT_TYPE = "vendor.event_type";
 
     public static final String NONE = "none";
     static final String OTHER_ERROR = "_OTHER";

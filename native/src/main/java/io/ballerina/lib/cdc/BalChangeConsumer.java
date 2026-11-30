@@ -25,6 +25,7 @@ import io.ballerina.lib.cdc.models.Service;
 import io.ballerina.lib.cdc.observability.CdcEventDetails;
 import io.ballerina.lib.cdc.observability.CdcEventObserver;
 import io.ballerina.lib.cdc.observability.CdcObservabilityConstants;
+import io.ballerina.lib.cdc.observability.CdcTracingUtil;
 import io.ballerina.lib.cdc.utils.Constants.DebeziumOperation;
 import io.ballerina.lib.cdc.utils.Constants.EventMembers;
 import io.ballerina.lib.cdc.utils.Constants.ServiceMethodNames;
@@ -135,7 +136,7 @@ public class BalChangeConsumer implements DebeziumEngine.ChangeConsumer<ChangeEv
                 boolean isIsolated = selectedService.isIsolated() && method.isIsolated();
                 Object[] parameters = bindParameters(selectedService, methodName, payload, details);
                 StrandMetadata metaData = new StrandMetadata(isIsolated,
-                        observer.handlerProperties(details, methodName));
+                        CdcTracingUtil.handlerProperties(observer, details, methodName));
                 Object returnValue = this.runtime.callMethod(selectedService.getService(), methodName, metaData,
                         parameters);
                 handleReturnValue(returnValue);
@@ -262,7 +263,7 @@ public class BalChangeConsumer implements DebeziumEngine.ChangeConsumer<ChangeEv
             if (selectedService != null && selectedService.isOnErrorPresent()) {
                 boolean isIsolated = selectedService.isIsolated() && selectedService.isOnErrorMethodIsolated();
                 StrandMetadata metaData = new StrandMetadata(isIsolated,
-                        observer.handlerProperties(details, ServiceMethodNames.ON_ERROR));
+                        CdcTracingUtil.handlerProperties(observer, details, ServiceMethodNames.ON_ERROR));
                 Object returnValue = this.runtime.callMethod(selectedService.getService(),
                         ServiceMethodNames.ON_ERROR, metaData, bError);
                 handleReturnValue(returnValue);

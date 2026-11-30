@@ -24,16 +24,19 @@ import com.google.gson.JsonObject;
 import static io.ballerina.lib.cdc.observability.CdcObservabilityConstants.NONE;
 
 /**
- * The parts of a Debezium change event payload that the metrics use.
+ * The parts of a Debezium change event payload that the metrics and spans use.
  *
  * @param eventType     {@code event.type}, or {@code none}
+ * @param operation     Debezium's operation code, or {@code null}
  * @param destination   the table as {@code db.table} or {@code db.schema.table}, or {@code none}
  * @param snapshot      Debezium's {@code source.snapshot} marker, or {@code null} for a streaming event
+ * @param position      the binlog file and position, LSN or SCN, or {@code null}
  * @param createdMillis the source commit time in epoch milliseconds, or -1
+ * @param transactionId the source transaction id, or {@code null}
  * @param size          the size of the change event in bytes
  */
-public record CdcEventDetails(String eventType, String destination, String snapshot, long createdMillis,
-                              long size) {
+public record CdcEventDetails(String eventType, String operation, String destination, String snapshot,
+                              String position, long createdMillis, String transactionId, long size) {
 
     static final String SNAPSHOT_FALSE = "false";
     static final String SNAPSHOT_TRUE = "true";
@@ -44,7 +47,7 @@ public record CdcEventDetails(String eventType, String destination, String snaps
     public static CdcEventDetails of(JsonObject payload, String value) {
         long size = utf8Length(value);
         if (payload == null) {
-            return new CdcEventDetails(NONE, NONE, null, -1, size);
+            return new CdcEventDetails(NONE, null, NONE, null, null, -1, null, size);
         }
         JsonObject source = object(payload, "source");
         String operation = string(payload, "op");
@@ -54,7 +57,8 @@ public record CdcEventDetails(String eventType, String destination, String snaps
             snapshot = null;
         }
         long created = source == null ? -1 : number(source, "ts_ms");
-        return new CdcEventDetails(eventType, destination(source), snapshot, created, size);
+        return new CdcEventDetails(eventType, operation, destination(source), snapshot, position(source), created,
+                transactionId(payload, source, eventType), size);
     }
 
     public String backfill() {
@@ -98,6 +102,41 @@ public record CdcEventDetails(String eventType, String destination, String snaps
         }
         String schema = string(source, "schema");
         return schema == null || schema.isEmpty() ? database + "." + table : database + "." + schema + "." + table;
+    }
+
+    static String position(JsonObject source) {
+        if (source == null) {
+            return null;
+        }
+        for (String key : new String[]{"lsn", "change_lsn", "scn"}) {
+            String value = string(source, key);
+            if (value != null && !value.isEmpty()) {
+                return value;
+            }
+        }
+        String file = string(source, "file");
+        String pos = string(source, "pos");
+        if (file == null || file.isEmpty() || pos == null) {
+            return null;
+        }
+        String row = string(source, "row");
+        return row == null || "0".equals(row) ? file + ":" + pos : file + ":" + pos + ":" + row;
+    }
+
+    // The transaction block exists only when transaction metadata is on; else txId (PostgreSQL, Oracle) or the GTID
+    static String transactionId(JsonObject payload, JsonObject source, String eventType) {
+        if (CdcObservabilityConstants.EVENT_TYPE_TRANSACTION.equals(eventType)) {
+            return string(payload, "id");
+        }
+        JsonObject transaction = object(payload, "transaction");
+        String id = transaction == null ? null : string(transaction, "id");
+        if (id == null && source != null) {
+            id = string(source, "txId");
+            if (id == null) {
+                id = string(source, "gtid");
+            }
+        }
+        return id == null || id.isEmpty() ? null : id;
     }
 
     static long utf8Length(String value) {

@@ -20,11 +20,9 @@ package io.ballerina.lib.cdc.observability;
 
 import io.ballerina.runtime.api.utils.TypeUtils;
 import io.ballerina.runtime.api.values.BError;
-import io.ballerina.runtime.observability.ObservabilityConstants;
 import io.ballerina.runtime.observability.ObserveUtils;
 import io.ballerina.runtime.observability.ObserverContext;
 
-import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
@@ -397,29 +395,6 @@ public final class CdcEventObserver {
         observerContext.addTag(CdcObservabilityConstants.TAG_CONSUMER_GROUP, consumerGroup);
         observerContext.addTag(CdcObservabilityConstants.TAG_DESTINATION_PARTITION, NONE);
         return observerContext;
-    }
-
-    /**
-     * Returns the strand properties of a handler run, or {@code null} when observability is off.
-     *
-     * @param details     the change event, or {@code null}
-     * @param handlerName the handler
-     * @return the strand properties, or {@code null}
-     */
-    public Map<String, Object> handlerProperties(CdcEventDetails details, String handlerName) {
-        if (!ObserveUtils.isObservabilityEnabled()) {
-            return null;
-        }
-        try {
-            ObserverContext context = new ObserverContext();
-            tagRuntimeContext(context, details, handlerName);
-            Map<String, Object> properties = new HashMap<>();
-            properties.put(ObservabilityConstants.KEY_OBSERVER_CONTEXT, context);
-            return properties;
-        } catch (Throwable t) {
-            log.log(Level.FINE, "Failed to create the observer context of a CDC handler", t);
-            return null;
-        }
     }
 
     // The runtime times handler runs itself and reads these tags when the run ends

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Added event-integration metrics (`event_*`) to the CDC listeners.
-- Added the event-integration tags to the CDC handler metrics.
+- Added the event-integration tags to the CDC handler spans and handler metrics.
 
 ### Changed
 - Updated the minimum required Ballerina distribution to 2201.14.0 (Swan Lake Update 14) with Java 25 support.
