@@ -18,6 +18,7 @@
 package io.ballerina.lib.cdc;
 
 import io.ballerina.lib.cdc.models.Service;
+import io.ballerina.lib.cdc.observability.CdcEventObserver;
 import io.ballerina.lib.cdc.utils.Constants.BallerinaErrors;
 import io.ballerina.lib.cdc.utils.ErrorUtils;
 import io.ballerina.runtime.api.Environment;
@@ -68,6 +69,7 @@ import static io.debezium.engine.DebeziumEngine.create;
 public class Listener {
     private static final String CHANGE_CONSUMER_KEY = "ChangeConsumer";
     private static final String COMP_CALLBACK_KEY = "CompletionCallback";
+    private static final String EVENT_OBSERVER_KEY = "CdcEventObserver";
     private static final String LIVENESS_INTERVAL_KEY = "LivenessInterval";
     private static final String LISTENER_START_TIME_KEY = "ListenerStartTime";
     private static final BString LIVENESS_INTERVAL_CONFIG_KEY = StringUtils.fromString("livenessInterval");
@@ -240,8 +242,9 @@ public class Listener {
                 .getNativeData(TABLE_TO_SERVICE_MAP_KEY);
 
         CompletableFuture<EngineResult> comFuture = new CompletableFuture<>();
-        CdcCompletionCallback completionCallback = new CdcCompletionCallback(comFuture);
-        BalChangeConsumer changeConsumer = new BalChangeConsumer(serviceMap, environment.getRuntime());
+        CdcEventObserver observer = CdcEventObserver.create(engineProperties);
+        CdcCompletionCallback completionCallback = new CdcCompletionCallback(comFuture, observer);
+        BalChangeConsumer changeConsumer = new BalChangeConsumer(serviceMap, environment.getRuntime(), observer);
         ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
         DebeziumEngine<ChangeEvent<String, String>> engine = create(Json.class)
                 .using(engineProperties)
@@ -249,6 +252,7 @@ public class Listener {
                 .using(new DebeziumEngine.ConnectorCallback() {
                     @Override
                     public void pollingStarted() {
+                        observer.pollingStarted();
                         EngineResult result = new EngineResult();
                         result.success = true;
                         comFuture.complete(result);
@@ -256,16 +260,19 @@ public class Listener {
                 })
                 .using(completionCallback)
                 .build();
+        observer.started();
         executor.submit(engine);
 
         EngineResult engineResult;
         try {
             engineResult = comFuture.get();
         } catch (InterruptedException e) {
+            observer.closed();
             executor.shutdownNow();
             Thread.currentThread().interrupt();
             return createCdcError("Failed to start the Debezium engine: " + e.getMessage());
         } catch (ExecutionException e) {
+            observer.closed();
             executor.shutdownNow();
             Throwable cause = e.getCause();
             return createCdcError("Failed to start the Debezium engine: "
@@ -278,7 +285,9 @@ public class Listener {
             listener.addNativeData(COMP_CALLBACK_KEY, completionCallback);
             listener.addNativeData(LIVENESS_INTERVAL_KEY, livenessInterval);
             listener.addNativeData(LISTENER_START_TIME_KEY, Instant.now());
+            listener.addNativeData(EVENT_OBSERVER_KEY, observer);
         } else {
+            observer.closed();
             executor.shutdownNow();
             return createCdcError("Failed to start the Debezium engine due to unknown error");
         }
@@ -316,12 +325,20 @@ public class Listener {
                 }
             }
 
+            closeObserver(listener);
             listener.addNativeData(IS_STARTED_KEY, false);
             return terminationError;
         } catch (IOException e) {
             return createCdcError("Failed to stop the Debezium engine: " + e.getMessage());
         } finally {
             lock.unlock();
+        }
+    }
+
+    private static void closeObserver(BObject listener) {
+        if (listener.getNativeData(EVENT_OBSERVER_KEY) instanceof CdcEventObserver observer) {
+            observer.closed();
+            listener.addNativeData(EVENT_OBSERVER_KEY, null);
         }
     }
 
@@ -348,6 +365,7 @@ public class Listener {
             }
 
             listener.addNativeData(DEBEZIUM_ENGINE_KEY, null);
+            closeObserver(listener);
             listener.addNativeData(IS_STARTED_KEY, false);
             return null;
         } catch (Exception e) {

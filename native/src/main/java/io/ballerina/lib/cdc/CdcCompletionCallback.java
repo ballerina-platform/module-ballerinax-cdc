@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.cdc;
 
+import io.ballerina.lib.cdc.observability.CdcEventObserver;
 import io.debezium.engine.DebeziumEngine;
 
 import java.io.PrintStream;
@@ -33,6 +34,7 @@ public class CdcCompletionCallback implements DebeziumEngine.CompletionCallback 
 
     private final AtomicBoolean invoked = new AtomicBoolean(false);
     private final CompletableFuture<?> startupFuture;
+    private final CdcEventObserver observer;
 
     public CdcCompletionCallback() {
         this(null);
@@ -46,15 +48,22 @@ public class CdcCompletionCallback implements DebeziumEngine.CompletionCallback 
      *                      future is already completed, so a later failure here is a no-op for it.
      */
     public CdcCompletionCallback(CompletableFuture<?> startupFuture) {
+        this(startupFuture, CdcEventObserver.DISABLED);
+    }
+
+    public CdcCompletionCallback(CompletableFuture<?> startupFuture, CdcEventObserver observer) {
         this.startupFuture = startupFuture;
+        this.observer = observer == null ? CdcEventObserver.DISABLED : observer;
     }
 
     @Override
     public void handle(boolean success, String message, Throwable error) {
         invoked.set(true);
         if (success) {
+            observer.closed();
             return;
         }
+        observer.failed(error);
 
         String errorMsg = "Debezium engine terminated unexpectedly: " + message;
         if (Objects.nonNull(error)) {

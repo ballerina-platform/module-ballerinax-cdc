@@ -22,6 +22,10 @@ import com.google.gson.JsonObject;
 import io.ballerina.lib.cdc.models.Method;
 import io.ballerina.lib.cdc.models.Payload;
 import io.ballerina.lib.cdc.models.Service;
+import io.ballerina.lib.cdc.observability.CdcEventDetails;
+import io.ballerina.lib.cdc.observability.CdcEventObserver;
+import io.ballerina.lib.cdc.observability.CdcObservabilityConstants;
+import io.ballerina.lib.cdc.observability.CdcTracingUtil;
 import io.ballerina.lib.cdc.utils.Constants.DebeziumOperation;
 import io.ballerina.lib.cdc.utils.Constants.EventMembers;
 import io.ballerina.lib.cdc.utils.Constants.ServiceMethodNames;
@@ -38,6 +42,7 @@ import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.api.values.BMap;
 import io.ballerina.runtime.api.values.BString;
 import io.ballerina.runtime.api.values.BTypedesc;
+import io.ballerina.runtime.observability.ObserveUtils;
 import io.debezium.engine.ChangeEvent;
 import io.debezium.engine.DebeziumEngine;
 
@@ -75,8 +80,13 @@ public class BalChangeConsumer implements DebeziumEngine.ChangeConsumer<ChangeEv
     private final Service singleService;
     private final Runtime runtime;
     private final AtomicReference<Instant> lastEventReceivedTime = new AtomicReference<>();
+    private final CdcEventObserver observer;
 
     public BalChangeConsumer(Map<String, Service> serviceMap, Runtime runtime) {
+        this(serviceMap, runtime, CdcEventObserver.DISABLED);
+    }
+
+    public BalChangeConsumer(Map<String, Service> serviceMap, Runtime runtime, CdcEventObserver observer) {
         this.serviceMap = new HashMap<>(serviceMap);
         if (serviceMap.size() == 1 && serviceMap.containsKey(SERVICE_MAP_ALL_KEY)) {
             this.isSingleServiceAttached = true;
@@ -86,6 +96,7 @@ public class BalChangeConsumer implements DebeziumEngine.ChangeConsumer<ChangeEv
             this.singleService = null;
         }
         this.runtime = runtime;
+        this.observer = observer == null ? CdcEventObserver.DISABLED : observer;
     }
 
     @Override
@@ -95,34 +106,44 @@ public class BalChangeConsumer implements DebeziumEngine.ChangeConsumer<ChangeEv
         if (!records.isEmpty()) {
             updateLastEventReceivedTime();
         }
+        observer.batchStarted(records.size());
         for (ChangeEvent<String, String> record : records) {
             if (isHeartbeatEvent(record)) {
-                committer.markProcessed(record);
+                markProcessed(committer, record, null, CdcObservabilityConstants.NONE);
                 continue;
             }
             Service selectedService = null;
+            CdcEventDetails details = null;
+            String handlerName = CdcObservabilityConstants.NONE;
             try {
                 JsonObject jsonEvent = new Gson().fromJson(record.value(), JsonObject.class);
-                Payload payload = new Payload(jsonEvent.getAsJsonObject(EventMembers.PAYLOAD));
-                selectedService = getSelectedService(payload);
+                JsonObject payloadJson = jsonEvent.getAsJsonObject(EventMembers.PAYLOAD);
+                details = readDetails(payloadJson, record.value());
+                observer.received(details);
+                Payload payload = new Payload(payloadJson);
+                selectedService = getSelectedService(payload, details);
 
                 String methodName = getMethodName(payload.getOp());
                 Method method = selectedService.getMethod(methodName);
                 if (method == null) {
                     ERR_OUT.println("warning: Function '" + methodName + "' is not available.");
-                    committer.markProcessed(record);
+                    observer.skipped(details);
+                    markProcessed(committer, record, details, handlerName);
                     continue;
                 }
+                handlerName = methodName;
 
                 boolean isIsolated = selectedService.isIsolated() && method.isIsolated();
-                StrandMetadata metaData = new StrandMetadata(isIsolated, null);
+                Object[] parameters = bindParameters(selectedService, methodName, payload, details);
+                StrandMetadata metaData = new StrandMetadata(isIsolated,
+                        CdcTracingUtil.handlerProperties(observer, details, methodName));
                 Object returnValue = this.runtime.callMethod(selectedService.getService(), methodName, metaData,
-                        processParameters(selectedService, methodName, payload));
+                        parameters);
                 handleReturnValue(returnValue);
-                committer.markProcessed(record);
+                markProcessed(committer, record, details, handlerName);
             } catch (BError bError) {
-                handleError(selectedService, bError);
-                committer.markProcessed(record);
+                handleError(selectedService, bError, details);
+                markProcessed(committer, record, details, handlerName);
             } catch (Throwable e) {
                 // Catch unexpected exceptions to prevent the engine from stopping
                 // This ensures the library can log details of the issue without disrupting ongoing operations
@@ -131,14 +152,45 @@ public class BalChangeConsumer implements DebeziumEngine.ChangeConsumer<ChangeEv
                         JsonUtils.parse(record.value()));
                 BError error = createError(EVENT_PROCESSING_ERROR, "Event Processing failed. " + e.getMessage(),
                         ErrorCreator.createError(e), detail);
-                handleError(selectedService, error);
-                committer.markProcessed(record);
+                handleError(selectedService, error, details);
+                markProcessed(committer, record, details, handlerName);
             }
         }
         committer.markBatchFinished();
+        observer.batchFinished();
     }
 
-    private Service getSelectedService(Payload payload) {
+    private void markProcessed(DebeziumEngine.RecordCommitter<ChangeEvent<String, String>> committer,
+                               ChangeEvent<String, String> record, CdcEventDetails details, String handlerName)
+            throws InterruptedException {
+        committer.markProcessed(record);
+        observer.settled(details, handlerName);
+    }
+
+    private static CdcEventDetails readDetails(JsonObject payload, String value) {
+        if (!ObserveUtils.isObservabilityEnabled()) {
+            return null;
+        }
+        try {
+            return CdcEventDetails.of(payload, value);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private Object[] bindParameters(Service service, String methodName, Payload payload, CdcEventDetails details) {
+        long startNanos = System.nanoTime();
+        try {
+            Object[] parameters = processParameters(service, methodName, payload);
+            observer.bound(details, methodName, startNanos, null);
+            return parameters;
+        } catch (BError e) {
+            observer.bound(details, methodName, startNanos, e);
+            throw e;
+        }
+    }
+
+    private Service getSelectedService(Payload payload, CdcEventDetails details) {
         if (this.isSingleServiceAttached) {
             return this.singleService;
         }
@@ -152,6 +204,7 @@ public class BalChangeConsumer implements DebeziumEngine.ChangeConsumer<ChangeEv
         if (this.serviceMap.containsKey(serviceMapKey)) {
             return this.serviceMap.get(serviceMapKey);
         }
+        observer.skipped(details);
         BMap<BString, Object> detail = getEventProcessingErrorDetail(payload.toString());
         throw createError(EVENT_PROCESSING_ERROR,
                 "Service for table '" + serviceMapKey + "' is not available.", null,
@@ -205,11 +258,12 @@ public class BalChangeConsumer implements DebeziumEngine.ChangeConsumer<ChangeEv
     }
 
     @SuppressWarnings("CallToPrintStackTrace")
-    private void handleError(Service selectedService, BError bError) {
+    private void handleError(Service selectedService, BError bError, CdcEventDetails details) {
         try {
             if (selectedService != null && selectedService.isOnErrorPresent()) {
                 boolean isIsolated = selectedService.isIsolated() && selectedService.isOnErrorMethodIsolated();
-                StrandMetadata metaData = new StrandMetadata(isIsolated, null);
+                StrandMetadata metaData = new StrandMetadata(isIsolated,
+                        CdcTracingUtil.handlerProperties(observer, details, ServiceMethodNames.ON_ERROR));
                 Object returnValue = this.runtime.callMethod(selectedService.getService(),
                         ServiceMethodNames.ON_ERROR, metaData, bError);
                 handleReturnValue(returnValue);
