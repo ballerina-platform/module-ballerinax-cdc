@@ -20,6 +20,7 @@ package io.ballerina.lib.cdc.observability;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
+import io.ballerina.lib.cdc.CdcCompletionCallback;
 import io.ballerina.runtime.observability.ObserverContext;
 import org.testng.Assert;
 import org.testng.annotations.Test;
@@ -327,6 +328,21 @@ public class CdcObservabilityTest {
         observer.failed(new IllegalStateException());
         Assert.assertEquals(observer.inflight(), 2);
         Assert.assertEquals(observer.linkState(), CdcEventObserver.LinkState.CLOSED);
+    }
+
+    @Test
+    public void testLateEngineCompletionKeepsTheGauge() {
+        CdcEventObserver observer = new CdcEventObserver(true, mysqlProperties());
+        CdcCompletionCallback callback = new CdcCompletionCallback(null, observer);
+        observer.pollingStarted();
+        observer.batchStarted(3);
+        callback.handle(true, "stopped", null);
+        Assert.assertEquals(observer.inflight(), 0);
+        Assert.assertEquals(observer.linkState(), CdcEventObserver.LinkState.CLOSED);
+        observer.batchStarted(2);
+        callback.handle(true, "stopped", null);
+        callback.handle(false, "failed", new IllegalStateException());
+        Assert.assertEquals(observer.inflight(), 2);
     }
 
     @Test
