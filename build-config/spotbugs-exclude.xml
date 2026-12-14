@@ -40,4 +40,14 @@
         <Method name="startEngine"/>
         <Bug pattern="THROWS_METHOD_THROWS_CLAUSE_BASIC_EXCEPTION"/>
     </Match>
+    <!--
+        BalChangeConsumer#callMethod runs a service method on another thread and rethrows whatever unchecked
+        exception the method threw (a BError or a panic) on the Debezium thread, so the callers handle it
+        exactly as they did when the method ran on that thread.
+    -->
+    <Match>
+        <Class name="io.ballerina.lib.cdc.BalChangeConsumer"/>
+        <Method name="callMethod"/>
+        <Bug pattern="THROWS_METHOD_THROWS_RUNTIMEEXCEPTION"/>
+    </Match>
 </FindBugsFilter>

@@ -21,12 +21,22 @@ package io.ballerina.lib.cdc.observability;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import io.ballerina.lib.cdc.CdcCompletionCallback;
+import io.ballerina.runtime.api.creators.ErrorCreator;
+import io.ballerina.runtime.api.utils.StringUtils;
 import io.ballerina.runtime.observability.ObserverContext;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
+import java.lang.management.ManagementFactory;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.CompletableFuture;
+
+import javax.management.MBeanServer;
+import javax.management.ObjectName;
+import javax.management.StandardMBean;
 
 /**
  * Tests the parts of the CDC observability that do not need a database.
@@ -343,5 +353,252 @@ public class CdcObservabilityTest {
     public void testErrorType() {
         Assert.assertEquals(CdcEventObserver.errorType(null), "none");
         Assert.assertEquals(CdcEventObserver.errorType(new IllegalStateException()), "IllegalStateException");
+    }
+
+    @Test
+    public void testDisabledObserverIgnoresEveryCall() {
+        CdcEventObserver observer = new CdcEventObserver(false, mysqlProperties());
+        CdcEventDetails details = CdcEventDetails.of(json(MYSQL_CREATE), MYSQL_CREATE);
+        observer.started();
+        observer.pollingStarted();
+        observer.received(details);
+        observer.skipped(details);
+        observer.bound(details, "onCreate", System.nanoTime(), null);
+        observer.settled(details, "onCreate");
+        observer.batchFinished();
+        observer.sample(new CdcEngineMetricsReader.Sample(true, 10, 5));
+        observer.closed();
+        Assert.assertEquals(observer.linkState(), CdcEventObserver.LinkState.NEW);
+        Assert.assertEquals(observer.inflight(), 0);
+    }
+
+    @Test
+    public void testEventsWithoutDetails() {
+        CdcEventObserver observer = new CdcEventObserver(true, mysqlProperties());
+        observer.batchStarted(1);
+        observer.received(null);
+        observer.skipped(null);
+        observer.bound(null, "onCreate", System.nanoTime(), new IllegalStateException());
+        observer.settled(CdcEventDetails.of(json(MYSQL_CREATE), MYSQL_CREATE), "onCreate");
+        Assert.assertEquals(observer.inflight(), 0);
+        observer.batchFinished();
+        Assert.assertEquals(observer.inflight(), 0);
+    }
+
+    @Test
+    public void testSamplesMoveTheLink() {
+        CdcEventObserver observer = new CdcEventObserver(true, mysqlProperties());
+        observer.sample(null);
+        // Not connected before streaming started is not a lost link
+        observer.sample(new CdcEngineMetricsReader.Sample(false, -1, -1));
+        Assert.assertEquals(observer.linkState(), CdcEventObserver.LinkState.NEW);
+        observer.sample(new CdcEngineMetricsReader.Sample(true, 100, 40));
+        Assert.assertEquals(observer.linkState(), CdcEventObserver.LinkState.UP);
+        observer.sample(new CdcEngineMetricsReader.Sample(null, 100, 100));
+        Assert.assertEquals(observer.linkState(), CdcEventObserver.LinkState.UP);
+        observer.sample(new CdcEngineMetricsReader.Sample(false, 100, 100));
+        Assert.assertEquals(observer.linkState(), CdcEventObserver.LinkState.DOWN);
+        observer.pollingStarted();
+        Assert.assertEquals(observer.linkState(), CdcEventObserver.LinkState.UP);
+        observer.closed();
+        observer.sample(new CdcEngineMetricsReader.Sample(true, 100, 50));
+        Assert.assertEquals(observer.linkState(), CdcEventObserver.LinkState.CLOSED);
+    }
+
+    @Test
+    public void testStartAndStopSampling() {
+        CdcEventObserver observer = new CdcEventObserver(true, mysqlProperties());
+        observer.started();
+        observer.started();
+        observer.closed();
+        Assert.assertEquals(observer.linkState(), CdcEventObserver.LinkState.CLOSED);
+
+        Properties properties = mysqlProperties();
+        properties.remove("topic.prefix");
+        CdcEventObserver withoutPrefix = new CdcEventObserver(true, properties);
+        withoutPrefix.started();
+        withoutPrefix.closed();
+        Assert.assertEquals(withoutPrefix.linkState(), CdcEventObserver.LinkState.CLOSED);
+    }
+
+    @Test
+    public void testCreateFromProperties() {
+        CdcEventObserver observer = CdcEventObserver.create(mysqlProperties());
+        Assert.assertEquals(observer.getModule(), "mysql.cdc");
+        Assert.assertEquals(observer.getConsumerGroup(), "orders-engine");
+    }
+
+    @Test
+    public void testBlankEngineName() {
+        Properties properties = mysqlProperties();
+        properties.setProperty("name", "  ");
+        Assert.assertEquals(new CdcEventObserver(false, properties).getConsumerGroup(), "none");
+    }
+
+    @Test
+    public void testHostAndPortForms() {
+        Assert.assertEquals(CdcEventObserver.canonicalHost("[::1]"), "::1");
+        Assert.assertEquals(CdcEventObserver.canonicalHost("[]"), "none");
+        Assert.assertEquals(CdcEventObserver.canonicalHost("  "), "none");
+        Assert.assertEquals(CdcEventObserver.portOf(" 5432 "), "5432");
+        Assert.assertEquals(CdcEventObserver.portOf("port"), "none");
+        Assert.assertEquals(CdcEventObserver.portOf(null), "none");
+        Assert.assertEquals(CdcEventObserver.portOf(" "), "none");
+    }
+
+    @Test
+    public void testErrorTypeOfBallerinaError() {
+        String type = CdcEventObserver.errorType(ErrorCreator.createError(StringUtils.fromString("failed")));
+        Assert.assertNotEquals(type, "none");
+        Assert.assertFalse(type.isEmpty());
+    }
+
+    @Test
+    public void testRuntimeContextWithoutEvent() {
+        CdcEventObserver observer = new CdcEventObserver(false, mysqlProperties());
+        observer.tagRuntimeContext(null, null);
+        ObserverContext context = new ObserverContext();
+        observer.tagRuntimeContext(context, null);
+        Assert.assertTrue(context.getAllTags().stream().anyMatch(tag ->
+                tag.getKey().equals("destination.template") && tag.getValue().equals("none")));
+    }
+
+    @Test
+    public void testEventDetailsEdgeCases() {
+        CdcEventDetails noSource = CdcEventDetails.of(json("{\"op\":\"t\"}"), "{}");
+        Assert.assertEquals(noSource.eventType(), "truncate");
+        Assert.assertEquals(noSource.destination(), "none");
+        Assert.assertNull(noSource.position());
+        Assert.assertEquals(noSource.createdMillis(), -1);
+        Assert.assertFalse(noSource.isTableEvent());
+
+        Assert.assertEquals(CdcEventDetails.of(json("{\"op\":\"m\"}"), "{}").eventType(), "message");
+        Assert.assertEquals(CdcEventDetails.of(json("{\"op\":\"x\"}"), "{}").eventType(), "none");
+        Assert.assertEquals(CdcEventDetails.of(json("{\"after\":{}}"), "{}").eventType(), "none");
+        Assert.assertEquals(CdcEventDetails.of(json("{\"op\":\"c\",\"source\":\"text\"}"), "{}").destination(),
+                "none");
+
+        CdcEventDetails noTable = CdcEventDetails.of(json("{\"op\":\"c\",\"source\":{\"db\":\"shop\","
+                + "\"ts_ms\":\"later\",\"file\":\"bin.1\",\"pos\":7,\"row\":2}}"), "{}");
+        Assert.assertEquals(noTable.destination(), "none");
+        Assert.assertEquals(noTable.createdMillis(), -1);
+        Assert.assertEquals(noTable.position(), "bin.1:7:2");
+
+        Assert.assertNull(CdcEventDetails.position(json("{\"file\":\"bin.1\"}")));
+        Assert.assertNull(CdcEventDetails.position(json("{\"file\":\"\",\"pos\":1}")));
+        Assert.assertEquals(CdcEventDetails.position(json("{\"change_lsn\":\"\",\"scn\":\"99\"}")), "99");
+        Assert.assertEquals(CdcEventDetails.destination(json("{\"db\":\"shop\",\"schema\":\"\","
+                + "\"table\":\"orders\"}")), "shop.orders");
+        Assert.assertEquals(CdcEventDetails.destination(json("{\"table\":\"orders\"}")), "none");
+    }
+
+    @Test
+    public void testSpanTagsOfANonTableEvent() {
+        CdcEventDetails details = new CdcEventDetails("transaction", "none", null, null, -1, 10);
+        Map<String, String> tags = CdcTracingUtil.spanTags(new CdcEventObserver(false, mysqlProperties()), details,
+                "onCreate");
+        Assert.assertFalse(tags.containsKey("destination.kind"));
+        Assert.assertFalse(tags.containsKey("event.position"));
+        Assert.assertFalse(tags.containsKey("event.created"));
+        Assert.assertEquals(tags.get("event.type"), "transaction");
+    }
+
+    @Test
+    public void testNoHandlerContextWithoutObservability() {
+        CdcEventObserver observer = new CdcEventObserver(false, mysqlProperties());
+        // Observability is off in these tests
+        Assert.assertNull(CdcTracingUtil.handlerProperties(observer, null, "onCreate"));
+        Assert.assertNull(CdcTracingUtil.createHandlerContext(null, null, "onCreate"));
+    }
+
+    @Test
+    public void testDeliveryContextWithoutSpan() {
+        CdcDeliveryObserverContext context = new CdcDeliveryObserverContext(
+                new CdcEventObserver(false, mysqlProperties()), null, "onError");
+        context.setSpan(null);
+        Assert.assertNull(context.getSpan());
+    }
+
+    @Test
+    public void testCompletionCallbackFailsTheStartup() {
+        CompletableFuture<Void> startup = new CompletableFuture<>();
+        CdcCompletionCallback callback = new CdcCompletionCallback(startup);
+        Assert.assertFalse(callback.isInvoked());
+        callback.handle(false, "connect failed", new IllegalStateException("refused"));
+        Assert.assertTrue(callback.isInvoked());
+        Assert.assertTrue(startup.isCompletedExceptionally());
+
+        CdcCompletionCallback withoutFuture = new CdcCompletionCallback();
+        withoutFuture.handle(false, "failed", null);
+        Assert.assertTrue(withoutFuture.isInvoked());
+    }
+
+    /**
+     * The connector metrics the reader reads, as Debezium registers them.
+     */
+    public interface FakeConnectorMetricsMBean {
+        boolean isConnected();
+
+        long getQueueTotalCapacity();
+
+        long getQueueRemainingCapacity();
+    }
+
+    private record FakeConnectorMetrics(boolean connected, long capacity, long remaining)
+            implements FakeConnectorMetricsMBean {
+        @Override
+        public boolean isConnected() {
+            if (capacity < 0) {
+                throw new IllegalStateException("unavailable");
+            }
+            return connected;
+        }
+
+        @Override
+        public long getQueueTotalCapacity() {
+            if (capacity < 0) {
+                throw new IllegalStateException("unavailable");
+            }
+            return capacity;
+        }
+
+        @Override
+        public long getQueueRemainingCapacity() {
+            return remaining;
+        }
+    }
+
+    @Test
+    public void testReadsTheStreamingMetricsOfItsServer() throws Exception {
+        MBeanServer server = ManagementFactory.getPlatformMBeanServer();
+        List<ObjectName> names = new ArrayList<>();
+        try {
+            register(server, names, "context=streaming,server=obs-test", new FakeConnectorMetrics(true, 100, 60));
+            register(server, names, "context=streaming,server=" + ObjectName.quote("obs-test") + ",task=1",
+                    new FakeConnectorMetrics(false, 50, 50));
+            register(server, names, "context=snapshot,server=obs-test", new FakeConnectorMetrics(true, 900, 0));
+            register(server, names, "context=streaming,server=obs-other", new FakeConnectorMetrics(true, 900, 0));
+            register(server, names, "context=streaming,server=obs-broken", new FakeConnectorMetrics(true, -1, 5));
+
+            CdcEngineMetricsReader.Sample sample = new CdcEngineMetricsReader("obs-test").read();
+            Assert.assertEquals(sample.connected(), Boolean.FALSE);
+            Assert.assertEquals(sample.queueCapacity(), 150);
+            Assert.assertEquals(sample.queued(), 40);
+
+            CdcEngineMetricsReader.Sample broken = new CdcEngineMetricsReader("obs-broken").read();
+            Assert.assertNull(broken.connected());
+            Assert.assertEquals(broken.queued(), -1);
+        } finally {
+            for (ObjectName name : names) {
+                server.unregisterMBean(name);
+            }
+        }
+    }
+
+    private static void register(MBeanServer server, List<ObjectName> names, String keys,
+                                 FakeConnectorMetrics metrics) throws Exception {
+        ObjectName name = new ObjectName("debezium.mysql:type=connector-metrics," + keys);
+        server.registerMBean(new StandardMBean(metrics, FakeConnectorMetricsMBean.class), name);
+        names.add(name);
     }
 }

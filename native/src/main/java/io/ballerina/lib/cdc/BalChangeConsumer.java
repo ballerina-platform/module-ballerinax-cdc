@@ -40,6 +40,7 @@ import io.ballerina.runtime.api.utils.StringUtils;
 import io.ballerina.runtime.api.utils.TypeUtils;
 import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.api.values.BMap;
+import io.ballerina.runtime.api.values.BObject;
 import io.ballerina.runtime.api.values.BString;
 import io.ballerina.runtime.api.values.BTypedesc;
 import io.ballerina.runtime.observability.ObserveUtils;
@@ -137,8 +138,7 @@ public class BalChangeConsumer implements DebeziumEngine.ChangeConsumer<ChangeEv
                 Object[] parameters = bindParameters(selectedService, methodName, payload, details);
                 StrandMetadata metaData = new StrandMetadata(isIsolated,
                         CdcTracingUtil.handlerProperties(observer, details, methodName));
-                Object returnValue = this.runtime.callMethod(selectedService.getService(), methodName, metaData,
-                        parameters);
+                Object returnValue = callMethod(selectedService.getService(), methodName, metaData, parameters);
                 handleReturnValue(returnValue);
                 markProcessed(committer, record, details, handlerName);
             } catch (BError bError) {
@@ -264,8 +264,8 @@ public class BalChangeConsumer implements DebeziumEngine.ChangeConsumer<ChangeEv
                 boolean isIsolated = selectedService.isIsolated() && selectedService.isOnErrorMethodIsolated();
                 StrandMetadata metaData = new StrandMetadata(isIsolated,
                         CdcTracingUtil.handlerProperties(observer, details, ServiceMethodNames.ON_ERROR));
-                Object returnValue = this.runtime.callMethod(selectedService.getService(),
-                        ServiceMethodNames.ON_ERROR, metaData, bError);
+                Object returnValue = callMethod(selectedService.getService(), ServiceMethodNames.ON_ERROR, metaData,
+                        bError);
                 handleReturnValue(returnValue);
             } else {
                 bError.printStackTrace();
@@ -273,6 +273,53 @@ public class BalChangeConsumer implements DebeziumEngine.ChangeConsumer<ChangeEv
         } catch (BError balError) {
             balError.printStackTrace();
         }
+    }
+
+    // Runs a service method on a new virtual thread and waits for it, so events are still handled one at a time and in
+    // order. A call made directly on the Debezium thread would run on the strand that thread got on its first call, so
+    // the strand properties (the observer context of the handler span and metrics) would reach only the first handler.
+    // The method's result is returned, and whatever it threw rethrown unchanged, as if it had run on this thread.
+    // An interrupt of this thread (Debezium's stop cancels the poll task) is not passed on: interrupting a virtual
+    // thread would abort the handler's socket I/O. The call is waited for, as before, and the interrupt kept set.
+    // Package-private for the tests.
+    Object callMethod(BObject service, String methodName, StrandMetadata metadata, Object... arguments) {
+        CallOutcome outcome = new CallOutcome();
+        Thread worker = Thread.startVirtualThread(() -> {
+            try {
+                outcome.value = this.runtime.callMethod(service, methodName, metadata, arguments);
+            } catch (Throwable t) {
+                outcome.failure = t;
+            }
+        });
+        boolean interrupted = false;
+        while (true) {
+            try {
+                worker.join();
+                break;
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        // join() makes the worker's writes visible here
+        if (outcome.failure != null) {
+            throw BalChangeConsumer.<RuntimeException>rethrow(outcome.failure);
+        }
+        return outcome.value;
+    }
+
+    // Rethrows any throwable, checked ones included, without wrapping it
+    @SuppressWarnings("unchecked")
+    private static <T extends Throwable> T rethrow(Throwable throwable) throws T {
+        throw (T) throwable;
+    }
+
+    // What a service method run by callMethod returned or threw
+    private static final class CallOutcome {
+        private Object value;
+        private Throwable failure;
     }
 
     @SuppressWarnings("CallToPrintStackTrace")
