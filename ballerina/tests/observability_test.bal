@@ -27,31 +27,43 @@ const string OBS_ENGINE = "cdc-observability-test";
 const string OBS_ITEMS = "store_db.obs_items";
 const string OBS_FAILURES = "store_db.obs_failures";
 const string OBS_GROUP = "observability";
+// Tests that read the mock tracer's spans. The mock tracer cannot return spans in a GraalVM native image, so the
+// build leaves this group out of GraalVM test runs.
+const string OBS_SPAN_GROUP = "observability-spans";
 
 int obsReadCount = 0;
 int obsCreateCount = 0;
 int obsUpdateCount = 0;
 int obsDeleteCount = 0;
 int obsFailedUpdateCount = 0;
-int obsErrorCount = 0;
+string[] obsErrorMessages = [];
 
+// Each handler counts only a row it received, so the waits below also check that the payload reached the handler
 Service obsItemsService =
 @ServiceConfig {tables: OBS_ITEMS}
 service object {
-    remote function onRead(record {} after, string tableName) returns error? {
-        obsReadCount += 1;
+    remote function onRead(record {} after) returns error? {
+        if after.length() > 0 {
+            obsReadCount += 1;
+        }
     }
 
-    remote function onCreate(record {} after, string tableName) returns error? {
-        obsCreateCount += 1;
+    remote function onCreate(record {} after) returns error? {
+        if after.length() > 0 {
+            obsCreateCount += 1;
+        }
     }
 
-    remote function onUpdate(record {} before, record {} after, string tableName) returns error? {
-        obsUpdateCount += 1;
+    remote function onUpdate(record {} before, record {} after) returns error? {
+        if before.length() > 0 && after.length() > 0 {
+            obsUpdateCount += 1;
+        }
     }
 
-    remote function onDelete(record {} before, string tableName) returns error? {
-        obsDeleteCount += 1;
+    remote function onDelete(record {} before) returns error? {
+        if before.length() > 0 {
+            obsDeleteCount += 1;
+        }
     }
 };
 
@@ -59,24 +71,28 @@ type ObsWrongRow record {|
     string missing;
 |};
 
+ObsWrongRow[] obsBoundWrongRows = [];
+
 // No onRead, a binding failure on create, a handler that returns an error on update and one that panics on delete
 Service obsFailuresService =
 @ServiceConfig {tables: OBS_FAILURES}
 service object {
-    remote function onCreate(ObsWrongRow after, string tableName) returns error? {
+    // The rows have no 'missing' column, so binding fails and this never runs
+    remote function onCreate(ObsWrongRow after) returns error? {
+        obsBoundWrongRows.push(after);
     }
 
-    remote function onUpdate(record {} before, record {} after, string tableName) returns error? {
+    remote function onUpdate(record {} before, record {} after) returns error? {
         obsFailedUpdateCount += 1;
-        return error("update rejected");
+        return error(string `update rejected: ${before["name"].toString()} -> ${after["name"].toString()}`);
     }
 
-    remote function onDelete(record {} before, string tableName) returns error? {
-        panic error("delete panicked");
+    remote function onDelete(record {} before) returns error? {
+        panic error(string `delete panicked: row ${before["id"].toString()}`);
     }
 
     remote function onError(Error e) returns error? {
-        obsErrorCount += 1;
+        obsErrorMessages.push(e.message());
     }
 };
 
@@ -246,8 +262,9 @@ function testObservedListenerLifecycle() returns error? {
     _ = check mysqlClient->execute(`UPDATE obs_failures SET name = 'rejected' WHERE id = 1`);
     _ = check mysqlClient->execute(`DELETE FROM obs_failures WHERE id = 2`);
     // The binding failure and the panic both reach onError
-    test:assertTrue(obsWaitUntil(() => obsErrorCount == 2 && obsFailedUpdateCount == 1),
+    test:assertTrue(obsWaitUntil(() => obsErrorMessages.length() == 2 && obsFailedUpdateCount == 1),
             "the failing changes were not handled");
+    test:assertEquals(obsBoundWrongRows.length(), 0, "a row without the 'missing' column was bound");
 
     // An event is settled after its handler returns
     test:assertTrue(obsWaitUntil(() => obsEventCount(obsEventTags(OBS_FAILURES, "settled", "accepted", "onDelete",
@@ -278,7 +295,7 @@ function testObservedEventCounts() {
     test:assertEquals(obsEventCount(obsEventTags(OBS_ITEMS, "settled", "accepted", "onDelete", "delete")), 1);
 }
 
-@test:Config {groups: [OBS_GROUP], dependsOn: [testObservedListenerLifecycle]}
+@test:Config {groups: [OBS_GROUP, OBS_SPAN_GROUP], dependsOn: [testObservedListenerLifecycle]}
 function testObservedFailures() {
     // A service without onRead skips the snapshot row, which is still settled
     test:assertEquals(obsEventCount(obsEventTags(OBS_FAILURES, "received", "success", "none", "read", "true")), 1);
@@ -357,7 +374,7 @@ function testObservedBytesAndBinding() {
 
 // Each handler run gets its own observer context, so every span carries the event's tags, not just the first one a
 // Debezium thread runs
-@test:Config {groups: [OBS_GROUP], dependsOn: [testObservedListenerLifecycle]}
+@test:Config {groups: [OBS_GROUP, OBS_SPAN_GROUP], dependsOn: [testObservedListenerLifecycle]}
 function testEveryHandlerSpanCarriesEventTags() {
     test:assertEquals(obsSpanCount("onRead", "read"), 2);
     test:assertEquals(obsSpanCount("onCreate", "create"), 3);
