@@ -204,6 +204,25 @@ tasks.register('commitTomlFiles') {
     }
 }
 
+// The mock tracer cannot return spans in a GraalVM native image, so the tests that read spans run on the JVM only.
+// The plugin passes the disable property to bal test as --disable-groups.
+if (project.hasProperty('balGraalVMTest')) {
+    def disabledGroups = [project.findProperty('disable'), 'observability-spans'].findAll { it }.join(',')
+    project.ext.set('disable', disabledGroups)
+}
+
+tasks.register('copyTestConfig') {
+    description = 'Copies the test configuration to tests/Config.toml, from which bal test reads it.'
+    def source = file("${project.projectDir}/tests/resources/config-test.toml")
+    def target = file("${project.projectDir}/tests/Config.toml")
+    // Only the file is declared as output, not the tests directory the build task also reads
+    inputs.file(source)
+    outputs.file(target)
+    doLast {
+        target.text = source.text
+    }
+}
+
 def testComposeProjectName = 'ballerina-cdc-tests'
 def testComposeFile = 'tests/environment/compose.yaml'
 
@@ -249,6 +268,8 @@ publishing {
 updateTomlFiles.dependsOn copyStdlibs
 build.dependsOn "generatePomFileForMavenPublication"
 
+test.dependsOn "copyTestConfig"
+build.mustRunAfter "copyTestConfig"
 test.dependsOn "startTestEnvironment"
 test.finalizedBy "stopTestEnvironment"
 
@@ -260,3 +281,7 @@ test.dependsOn ":${packageName}-compiler-plugin:build"
 test.finalizedBy ":${packageName}-compiler-plugin-tests:test"
 publishToMavenLocal.dependsOn build
 publish.dependsOn build
+
+clean {
+    delete 'tests/Config.toml'
+}

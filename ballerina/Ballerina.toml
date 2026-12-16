@@ -1,8 +1,8 @@
 [package]
 org = "ballerinax"
 name = "cdc"
-version = "1.5.0"
-distribution = "2201.14.0"
+version = "1.6.0"
+distribution = "2201.14.2"
 authors = ["Ballerina"]
 keywords = ["Type/Connector", "Type/Library", "Area/Database", "Vendor/Red Hat", "Debezium"]
 repository = "https://github.com/ballerina-platform/module-ballerinax-cdc"
@@ -16,9 +16,9 @@ graalvmCompatible=true
 
 [[platform.java25.dependency]]
 groupId = "io.ballerina.lib.cdc"
-artifactId = "cdc-native-1.5.0-SNAPSHOT"
-version = "1.5.0-SNAPSHOT"
-path = "../native/build/libs/cdc-native-1.5.0-SNAPSHOT.jar"
+artifactId = "cdc-native-1.6.0-SNAPSHOT"
+version = "1.6.0-SNAPSHOT"
+path = "../native/build/libs/cdc-native-1.6.0-SNAPSHOT.jar"
 
 [[platform.java25.dependency]]
 groupId = "io.debezium"

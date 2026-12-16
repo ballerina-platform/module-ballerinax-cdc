@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Added event-integration metrics (`event_*`) to the CDC listeners.
+- Added the event-integration tags to the CDC handler spans and handler metrics.
+
+### Changed
+- Updated the minimum required Ballerina distribution to 2201.14.2.
+
+## [1.5.0]
+
 ### Changed
 - Updated the minimum required Ballerina distribution to 2201.14.0 (Swan Lake Update 14) with Java 25 support.
 - Upgraded the schema history drivers to their Update 14 (Java 25) releases: AWS S3 1.2.0, Azure Blob 1.2.3 and RocketMQ 1.2.2. The Azure Blob and RocketMQ drivers ship Netty 4.2.20.Final, which fixes GraalVM native image builds on Java 25.

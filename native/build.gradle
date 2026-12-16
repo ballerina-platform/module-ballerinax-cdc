@@ -20,6 +20,7 @@ plugins {
     id 'java'
     id 'com.github.spotbugs'
     id 'checkstyle'
+    id 'jacoco'
 }
 
 description = 'Ballerina - CDC Native'
@@ -49,6 +50,30 @@ dependencies {
     compileOnly("io.debezium:debezium-util:${debeziumVersion}") {
         transitive = false
     }
+
+    testImplementation group: 'org.testng', name: 'testng', version: "${testngVersion}"
+}
+
+test {
+    useTestNG()
+    testLogging {
+        showStackTraces = true
+        showStandardStreams = true
+        events "failed"
+        exceptionFormat "full"
+    }
+    finalizedBy jacocoTestReport
+}
+
+jacoco {
+    toolVersion = "0.8.14"
+}
+
+jacocoTestReport {
+    dependsOn test
+    reports {
+        xml.required = true
+    }
 }
 
 def excludePattern = '**/module-info.java'
@@ -63,6 +88,7 @@ checkstyle {
 }
 
 checkstyleMain.dependsOn(":checkstyle:downloadCheckstyleRuleFiles")
+checkstyleTest.dependsOn(":checkstyle:downloadCheckstyleRuleFiles")
 
 spotbugsMain {
     def classLoader = plugins["com.github.spotbugs"].class.classLoader

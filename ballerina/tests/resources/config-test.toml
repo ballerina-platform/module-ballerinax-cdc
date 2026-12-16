@@ -1,0 +1,10 @@
+# Configuration of the tests. The build copies this file to tests/Config.toml before running the tests, so a
+# `bal test` run outside Gradle needs one Gradle test run first (or a manual copy of this file).
+# Observability is on for every test: metrics are kept in the runtime without a reporter, and spans go to the mock
+# tracer (see observability_test.bal).
+
+[ballerina.observe]
+metricsEnabled = true
+metricsReporter = "none"
+tracingEnabled = true
+tracingProvider = "mock"
